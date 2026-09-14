@@ -1,0 +1,11 @@
+{
+  "name": "quiet-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Collapse every omp tool-call block to a single summary row, with /quiet compact | hidden | off",
+  "omp": {
+    "extensions": [
+      "./quiet-tools.ts"
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "quiet-tools",
+  "version": "1.0.0",
+  "description": "Collapse every omp tool-call block to a single summary row, with /quiet compact | hidden | off",
+  "author": {
+    "name": "cat0825"
+  },
+  "homepage": "https://github.com/cat0825/omp-marketplace",
+  "license": "MIT"
+}

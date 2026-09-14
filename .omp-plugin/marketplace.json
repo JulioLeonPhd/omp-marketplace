@@ -1,0 +1,37 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "cat0825",
+  "owner": {
+    "name": "cat0825",
+    "url": "https://github.com/cat0825"
+  },
+  "metadata": {
+    "description": "Oh My Pi (omp) plugins by cat0825",
+    "version": "1.0.0",
+    "pluginRoot": "plugins"
+  },
+  "plugins": [
+    {
+      "name": "quiet-tools",
+      "description": "Collapse every omp tool-call block to a single summary row: /quiet compact | hidden | off, with Ctrl+O always expanding to native output",
+      "source": "./quiet-tools",
+      "version": "1.0.0",
+      "category": "development",
+      "keywords": [
+        "tui",
+        "transcript",
+        "rendering",
+        "tool-output",
+        "extension",
+        "extension-render",
+        "quiet"
+      ],
+      "author": {
+        "name": "cat0825"
+      },
+      "homepage": "https://github.com/cat0825/omp-marketplace",
+      "repository": "https://github.com/cat0825/omp-marketplace",
+      "license": "MIT"
+    }
+  ]
+}
