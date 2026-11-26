@@ -17,13 +17,11 @@
  * Ctrl+O (the host's "expand tools") always wins: while tools are expanded the
  * blocks render natively, so full output is one keypress away.
  *
- * Why a prototype patch: omp exposes no tool-render hook to extensions
- * (`registerAssistantThinkingRenderer` appends after the original thinking
- * text; `registerMessageRenderer` only covers custom message entries), and the
- * `toolRenderers` registry is not part of the public barrel. The host injects
- * its live module namespace as `pi.pi`, so `pi.pi.ToolExecutionComponent` is
- * the exact class the transcript instantiates — wrapping its `render` catches
- * every tool block (built-in and MCP alike) with no tool-name conflicts.
+ * Use the host's transcript presenter when available, or the older host's
+ * tool component when it still exposes the prototype.
+ *
+ * The presenter requires the host's opt-in setting; this extension only
+ * reads it and persists its own mode separately.
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -209,7 +207,8 @@ function quietState(configPath: string): QuietState {
 // ── Extension ────────────────────────────────────────────────────────────────
 
 export default function quietTools(api: ExtensionAPI): void {
-	const state = quietState(join(api.pi.getAgentDir(), CONFIG_BASENAME));
+	const host = api.pi as typeof api.pi & { ToolExecutionComponent?: { prototype?: ToolBlockPrototype } };
+	const state = quietState(join(host.getAgentDir(), CONFIG_BASENAME));
 
 	const blockState = (block: object): BlockState => {
 		let entry = state.blocks.get(block);
@@ -220,14 +219,8 @@ export default function quietTools(api: ExtensionAPI): void {
 		return entry;
 	};
 
-	const patchToolBlocks = (): void => {
-		const prototype: object = api.pi.ToolExecutionComponent.prototype;
-		if (state.patched.has(prototype)) return;
-		state.patched.add(prototype);
-
-		// The host class is structurally known here; the file's own interface is
-		// the narrowest description of the two members being wrapped.
-		const target = prototype as unknown as ToolBlockPrototype;
+	const patchToolBlocks = (target: ToolBlockPrototype): void => {
+		if (state.patched.has(target)) return;
 		const renderToolBlock = target.render;
 		const updateToolBlockResult = target.updateResult;
 
@@ -254,6 +247,7 @@ export default function quietTools(api: ExtensionAPI): void {
 			entry.isError = result?.isError === true;
 			updateToolBlockResult.call(this, result, isPartial, toolCallId);
 		};
+		state.patched.add(target);
 	};
 
 	/** Track the host's expansion state so Ctrl+O can always show full output. */
@@ -267,44 +261,85 @@ export default function quietTools(api: ExtensionAPI): void {
 		};
 	};
 
-	const applyMode = (mode: QuietMode, ctx: ExtensionCommandContext): void => {
-		state.mode = mode;
-		writeConfigMode(state.configPath, mode);
-		// Reuse the host's expansion toggle purely for its full clear + replay:
-		// rows already committed to the transcript keep their old height otherwise.
-		bindUi(ctx);
-		ctx.ui.setToolsExpanded(ctx.ui.getToolsExpanded());
-		ctx.ui.notify(`Tool blocks: ${mode}`, "info");
-	};
-
-	try {
-		patchToolBlocks();
-	} catch (error) {
-		api.logger.error("quiet-tools: unable to patch tool rendering", { error: String(error) });
-		return;
+	const presenting = typeof api.registerTranscriptPresenter === "function";
+	const presentedIds = new Set<string>();
+	let legacy = false;
+	if (presenting) {
+		api.registerTranscriptPresenter(block => {
+			if (block.type !== "toolCall") return undefined;
+			presentedIds.add(block.id);
+			return state.mode === "off" ? undefined : state.mode;
+		});
+		api.on("session_clear", () => presentedIds.clear());
+		api.on("session_switch", event => {
+			if (event.reason === "new") presentedIds.clear();
+		});
+	} else {
+		const target = host.ToolExecutionComponent?.prototype;
+		if (typeof target?.render === "function" && typeof target.updateResult === "function") {
+			try {
+				patchToolBlocks(target);
+				legacy = true;
+			} catch (error) {
+				api.logger.error("quiet-tools: unable to patch tool rendering", { error: String(error) });
+			}
+		}
 	}
 
-	// Capture the live UI context as early as possible; without it Ctrl+O cannot
-	// be honoured and `expanded()` stays false.
-	api.on("session_start", (_event, ctx) => {
-		bindUi(ctx);
-	});
-	api.on("before_agent_start", (_event, ctx) => {
-		bindUi(ctx);
-	});
+	if (legacy) {
+		// Capture the live UI context so Ctrl+O can always override the legacy patch.
+		api.on("session_start", (_event, ctx) => {
+			bindUi(ctx);
+		});
+		api.on("before_agent_start", (_event, ctx) => {
+			bindUi(ctx);
+		});
+	}
+
+	const presentersEnabled = (): boolean => host.cfgExtensionTranscriptPresenters?.get(host.settings) === true;
+	const reportMode = (ctx: ExtensionCommandContext): void => {
+		if (presenting && !presentersEnabled()) {
+			ctx.ui.notify(
+				`Tool blocks: ${state.mode} (configured; inactive). Enable Tools → Extensions → Extension Transcript Presenters (extensionRenderers.transcriptPresenters).`,
+				"warning",
+			);
+		} else {
+			ctx.ui.notify(`Tool blocks: ${state.mode}`, "info");
+		}
+	};
+	const applyMode = (mode: QuietMode, ctx: ExtensionCommandContext): void => {
+		const changed = state.mode !== mode;
+		state.mode = mode;
+		writeConfigMode(state.configPath, mode);
+		if (presenting) {
+			if (changed && presentersEnabled()) ctx.ui.refreshTranscript([...presentedIds]);
+		} else {
+			// The legacy UI needs a full replay to change rows already committed to scrollback.
+			bindUi(ctx);
+			ctx.ui.setToolsExpanded(ctx.ui.getToolsExpanded());
+		}
+		reportMode(ctx);
+	};
 
 	const usage = `Usage: /quiet [${MODES.join(" | ")}] — no argument cycles`;
 
 	api.registerCommand("quiet", {
 		description: "Compact or hide tool-call blocks (compact | hidden | off)",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
+			if (!presenting && !legacy) {
+				ctx.ui.notify(
+					`Tool blocks: ${state.mode} (configured; unsupported on this omp version). Upgrade omp and enable Extension Transcript Presenters in Settings → Tools → Extensions.`,
+					"warning",
+				);
+				return;
+			}
 			const requested = args.trim().toLowerCase();
 			if (!requested) {
 				applyMode(MODES[(MODES.indexOf(state.mode) + 1) % MODES.length] ?? DEFAULT_MODE, ctx);
 				return;
 			}
 			if (requested === "status") {
-				ctx.ui.notify(`Tool blocks: ${state.mode}`, "info");
+				reportMode(ctx);
 				return;
 			}
 			const normalized = requested === "full" || requested === "native" ? "off" : requested;
